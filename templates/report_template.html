@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <title>Отчёт по диалогу с клиентом</title>
+  <style>
+    body { font-family: Georgia, serif; margin: 2em; color: #333; line-height: 1.5; }
+    h1 { font-size: 1.5em; border-bottom: 1px solid #ccc; padding-bottom: 0.3em; }
+    h2 { font-size: 1.1em; margin-top: 1.2em; color: #555; }
+    .block { margin-bottom: 1em; }
+    .label { font-weight: bold; color: #555; }
+    .meta { font-size: 0.9em; color: #666; margin-top: 2em; }
+    ul.tags { list-style: none; padding: 0; margin: 0.3em 0; }
+    ul.tags li { display: inline; margin-right: 0.5em; }
+    ul.tags li:not(:last-child)::after { content: ", "; }
+  </style>
+</head>
+<body>
+  <h1>Отчёт по диалогу с клиентом</h1>
+
+  {% if report.client_name %}
+  <div class="block">
+    <span class="label">Клиент:</span> {{ report.client_name }}
+  </div>
+  {% endif %}
+
+  <div class="block">
+    <span class="label">Тема:</span> {{ report.topic }}
+  </div>
+
+  {% if report.summary %}
+  <div class="block">
+    <h2>Краткое резюме</h2>
+    <p>{{ report.summary }}</p>
+  </div>
+  {% endif %}
+
+  <div class="block">
+    <h2>Основной запрос</h2>
+    <p>{{ report.main_request }}</p>
+  </div>
+
+  <div class="block">
+    <span class="label">Настроение / тон:</span> {{ report.mood }}
+  </div>
+
+  <div class="block">
+    <h2>Рекомендуемые следующие шаги</h2>
+    <p>{{ report.next_steps }}</p>
+  </div>
+
+  {% if report.priority %}
+  <div class="block">
+    <span class="label">Приоритет:</span> {{ report.priority }}
+  </div>
+  {% endif %}
+
+  {% if report.tags %}
+  <div class="block">
+    <span class="label">Теги:</span>
+    <ul class="tags">
+      {% for tag in report.tags %}
+      <li>{{ tag }}</li>
+      {% endfor %}
+    </ul>
+  </div>
+  {% endif %}
+
+  <p class="meta">Дата генерации: {{ generated_at }}</p>
+</body>
+</html>
