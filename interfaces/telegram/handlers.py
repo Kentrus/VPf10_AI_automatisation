@@ -8,6 +8,8 @@ import tempfile
 from pathlib import Path
 
 from aiogram import Bot, F, Router
+from aiogram.enums import ContentType
+from aiogram.filters import BaseFilter
 from aiogram.types import BufferedInputFile, Message
 from loguru import logger as log
 
@@ -29,7 +31,7 @@ def get_orchestrator() -> DialogProcessingOrchestrator:
     )
 
 
-@router.message(F.text.in_(["/start"]))
+@router.message(F.content_type == ContentType.TEXT, F.text.in_(["/start"]))
 async def cmd_start(message: Message) -> None:
     log.debug("Команда /start от user_id={}", message.from_user and message.from_user.id)
     await message.answer(
@@ -40,7 +42,7 @@ async def cmd_start(message: Message) -> None:
     )
 
 
-@router.message(F.text.in_(["/help"]))
+@router.message(F.content_type == ContentType.TEXT, F.text.in_(["/help"]))
 async def cmd_help(message: Message) -> None:
     log.debug("Команда /help от user_id={}", message.from_user and message.from_user.id)
     await message.answer(
@@ -55,6 +57,64 @@ async def cmd_help(message: Message) -> None:
 # Текстовые документы: допустимые расширения и макс. размер (1 МБ)
 _DOCUMENT_TEXT_EXTENSIONS = (".txt", ".text", ".log")
 _DOCUMENT_MAX_BYTES = 1 * 1024 * 1024
+
+# Расширения аудио (пересланное голосовое иногда приходит как document, не voice)
+_AUDIO_FILE_EXTENSIONS = (
+    ".ogg",
+    ".opus",
+    ".mp3",
+    ".m4a",
+    ".wav",
+    ".flac",
+    ".webm",
+    ".mpga",
+    ".mpeg",
+    ".oga",
+)
+
+
+def _is_audio_document(message: Message) -> bool:
+    """True, если документ — аудио (в т.ч. пересланное «голосовое» как файл)."""
+    d = message.document
+    if not d:
+        return False
+    mt = (d.mime_type or "").lower()
+    if mt.startswith("text/"):
+        return False
+    name = (d.file_name or "").lower()
+    if name.endswith((".txt", ".text", ".log")):
+        return False
+    if mt.startswith("audio/"):
+        return True
+    if any(name.endswith(ext) for ext in _AUDIO_FILE_EXTENSIONS):
+        return True
+    # Пересланное голосовое иногда: нет имени, mime octet-stream (осторожно: только «типичный» размер)
+    if not name and mt in ("application/octet-stream", "binary/octet-stream", ""):
+        sz = d.file_size or 0
+        if 400 <= sz <= 15 * 1024 * 1024:
+            return True
+    return False
+
+
+def _suffix_for_audio_document(doc) -> str:
+    mt = (doc.mime_type or "").lower()
+    if "ogg" in mt or "opus" in mt:
+        return ".ogg"
+    if "mpeg" in mt or "mp3" in mt:
+        return ".mp3"
+    if "mp4" in mt or "m4a" in mt or "aac" in mt:
+        return ".m4a"
+    if "wav" in mt:
+        return ".wav"
+    if "webm" in mt:
+        return ".webm"
+    if "flac" in mt:
+        return ".flac"
+    name = (doc.file_name or "").lower()
+    for ext in _AUDIO_FILE_EXTENSIONS:
+        if name.endswith(ext):
+            return ext
+    return ".ogg"
 
 
 async def _download_document_and_read_text(bot: Bot, message: Message) -> str | None:
@@ -97,13 +157,19 @@ async def _download_document_and_read_text(bot: Bot, message: Message) -> str | 
 
 
 async def _download_voice_or_audio(bot: Bot, message: Message) -> Path | None:
-    """Скачивает voice или audio во временный файл. Проверяет размер. Возвращает путь или None."""
+    """Скачивает voice, audio или аудио-документ во временный файл. Возвращает путь или None."""
     settings = get_settings()
     file_id = None
+    suffix = ".mp3"
     if message.voice:
         file_id = message.voice.file_id
+        suffix = ".ogg"
     elif message.audio:
         file_id = message.audio.file_id
+        suffix = ".mp3"
+    elif message.document and _is_audio_document(message):
+        file_id = message.document.file_id
+        suffix = _suffix_for_audio_document(message.document)
 
     if not file_id:
         return None
@@ -115,7 +181,6 @@ async def _download_voice_or_audio(bot: Bot, message: Message) -> Path | None:
         )
         return None
 
-    suffix = ".ogg" if message.voice else ".mp3"
     fd, path = tempfile.mkstemp(suffix=suffix)
     try:
         os.close(fd)
@@ -136,12 +201,31 @@ async def _download_voice_or_audio(bot: Bot, message: Message) -> Path | None:
                 pass
 
 
-@router.message(F.voice | F.audio)
+class _HasPipelineAudioFilter(BaseFilter):
+    """Голосовое, music или документ с аудио (в т.ч. пересланное)."""
+
+    async def __call__(self, message: Message) -> bool:
+        return bool(
+            message.voice
+            or message.audio
+            or (message.document is not None and _is_audio_document(message))
+        )
+
+
+@router.message(_HasPipelineAudioFilter())
 async def handle_voice_or_audio(message: Message, bot: Bot) -> None:
+    """
+    Голосовое / аудио / пересланное голосовое как document (audio/*, иногда octet-stream).
+    """
     temp_path: Path | None = None
     status_msg: Message | None = None
     user_id = message.from_user.id if message.from_user else 0
-    kind = "голосовое" if message.voice else "аудио"
+    if message.voice:
+        kind = "голосовое"
+    elif message.audio:
+        kind = "аудио"
+    else:
+        kind = "аудиофайл"
 
     async def update_status(text: str) -> None:
         nonlocal status_msg
@@ -222,9 +306,9 @@ async def handle_document(message: Message, bot: Bot) -> None:
         await message.answer(f"Произошла ошибка при обработке: {e}")
 
 
-@router.message(F.text)
+@router.message(F.content_type == ContentType.TEXT)
 async def handle_text(message: Message, bot: Bot) -> None:
-    """Обработка текста: тот же пайплайн, что и в CLI (анализ → PDF), без транскрипции."""
+    """Только настоящие текстовые сообщения (не голос/фото с подписью и т.д.)."""
     status_msg: Message | None = None
     user_id = message.from_user.id if message.from_user else 0
     text = (message.text or "").strip()

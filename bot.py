@@ -78,6 +78,10 @@ def main() -> None:
     loguru_logger.add(sys.stderr, level=settings.LOG_LEVEL)
     loguru_logger.info("Настройки загружены.")
 
+    if not settings.TELEGRAM_BOT_TOKEN or not settings.TELEGRAM_BOT_TOKEN.strip():
+        loguru_logger.error("В .env не задан TELEGRAM_BOT_TOKEN. Для Telegram: укажите токен бота. Для MAX: запускайте max_bot.py")
+        sys.exit(1)
+
     loguru_logger.info("Запуск бота…")
     dp = Dispatcher()
     dp.include_router(router)

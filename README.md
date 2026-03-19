@@ -1,6 +1,6 @@
 # AI Client Report Generator
 
-Генерирует **PDF-отчёты на русском** по диалогам с клиентами. Один и тот же пайплайн доступен в **CLI** и в **Telegram-боте**.
+Генерирует **PDF-отчёты на русском** по диалогам с клиентами. Один и тот же пайплайн доступен в **CLI**, **Telegram-боте** и **боте MAX** (мессенджер MAX).
 
 **Вход:** текст диалога (файл или ввод) или аудио/голос → **транскрипция (Whisper**, только для аудио) → **анализ (OpenAI)** → **PDF** (Jinja2 + WeasyPrint или reportlab).
 
@@ -28,13 +28,30 @@
    # cp .env.example .env   # Linux/macOS
    ```
 
-   **Обязательно:**
-   - `OPENAI_API_KEY` — ключ OpenAI
-   - `TELEGRAM_BOT_TOKEN` — токен бота (для режима бота)
+### Переменные окружения
 
-   **Если Telegram недоступен (блокировки, таймауты):**
-   - `TELEGRAM_PROXY=http://127.0.0.1:ПОРТ` (HTTP) или `TELEGRAM_PROXY=socks5://хост:порт` (SOCKS5). Требуется `aiohttp-socks`.
-   - `TELEGRAM_REQUEST_TIMEOUT=180` (или 300) — таймаут запросов в секундах.
+| Переменная | Обязательность | Назначение |
+|------------|----------------|------------|
+| `OPENAI_API_KEY` | **Да** (везде) | Ключ OpenAI (LLM + Whisper) |
+| `TELEGRAM_BOT_TOKEN` | Для `bot.py` | Токен Telegram-бота [@BotFather](https://t.me/BotFather) |
+| `MAX_BOT_TOKEN` | Для `max_bot.py` | Токен в кабинете [MAX](https://business.max.ru/self): Чат-боты → Интеграция |
+
+Для **только CLI** достаточно `OPENAI_API_KEY` (токены ботов можно не задавать).
+
+**Telegram (опционально):**
+
+- `TELEGRAM_PROXY` — если `api.telegram.org` недоступен: `http://127.0.0.1:ПОРТ` или `socks5://...` (нужен `aiohttp-socks`).
+- `TELEGRAM_REQUEST_TIMEOUT` — таймаут HTTP к Telegram в секундах (при прокси часто 180–300).
+- `TELEGRAM_MAX_AUDIO_BYTES` — лимит размера голоса/аудио в байтах (по умолчанию 20 МБ).
+
+**MAX (опционально):**
+
+- `MAX_API_BASE` — базовый URL API (по умолчанию `https://platform-api.max.ru`).
+- `MAX_REQUEST_TIMEOUT` — таймаут обычных запросов к API (сек).
+- `MAX_UPDATES_TIMEOUT` — long polling для `GET /updates`, 0–90 сек.
+- `MAX_MAX_AUDIO_BYTES` / `MAX_MAX_FILE_BYTES` — лимиты аудио и `.txt` (байты).
+
+Полный список с комментариями — в `.env.example`.
 
 ## Запуск
 
@@ -58,28 +75,73 @@ python main.py
 python bot.py
 ```
 
-В консоли отображаются этапы запуска и обработки запросов. Бот принимает:
+Если `TELEGRAM_BOT_TOKEN` пустой, скрипт завершится с подсказкой (для MAX используйте `max_bot.py`).
 
-- **Голосовое сообщение** или **аудиофайл** — скачивает, транскрибирует (Whisper), анализирует, отправляет PDF.
-- **Текст сообщением** — анализирует и отправляет PDF.
-- **Документ .txt** — скачивает файл, читает текст, анализирует и отправляет PDF.
+Бот принимает:
 
-Отчёты формируются **на русском языке** (настройка в промпте LLM).
+- **Голосовое** (`voice`) или **аудио** (`audio`) — транскрипция (Whisper) → анализ → PDF.
+- **Аудио как документ** — в том числе **пересланное голосовое**, которое Telegram отдаёт как `document` с `audio/*` или без имени файла (`application/octet-stream` в типичном диапазоне размера).
+- **Текст** — только сообщения с типом контента «текст» (не путается с медиа).
+- **Документ `.txt`** — текст из файла → анализ → PDF.
+
+Команды: `/start`, `/help`.
+
+Отчёты формируются **на русском языке** (промпт LLM).
+
+### Бот MAX
+
+```bash
+python max_bot.py
+```
+
+Если `MAX_BOT_TOKEN` пустой, скрипт завершится с подсказкой.
+
+- Транспорт: **long polling** `GET /updates` ([документация MAX Bot API](https://dev.max.ru/docs-api)).
+- Поведение как у Telegram: **аудио** / **голос** / **файл с аудио-расширением** → Whisper → PDF; **текст** или **вложение `.txt`** → анализ → PDF; **`/start`**, **`/help`** (текстом).
+- **Пересылка:** вложения пересланного сообщения подтягиваются из `link.message` при `link.type` = `forward` или `message_forward` (иначе у исходного сообщения часто пустой `body`, и бот не «видит» голос).
+- Перед отправкой в Whisper файл сохраняется с корректным расширением (по `Content-Type` и сигнатуре байтов).
+
+Оркестратор тот же: `application/orchestrator.py` (`process_audio_file`, `process_text`).
+
+### Два бота одновременно
+
+Telegram и MAX — **разные процессы** и разные токены. Можно запустить параллельно в двух терминалах:
+
+```bash
+python bot.py
+```
+
+```bash
+python max_bot.py
+```
+
+Общие: код, `.env`, `OPENAI_API_KEY`, каталог `reports/`. Конфликтов по API нет; нагрузка на OpenAI суммируется.
+
+### Отладка
+
+- **`LOG_LEVEL=DEBUG`** в `.env` — больше сообщений в консоль (в MAX — в т.ч. пересылки и объединение вложений).
+- Ошибки Whisper «Invalid file format» на стороне MAX обычно связаны с неверным расширением временного файла; в текущей версии суффикс подбирается по заголовкам и magic bytes.
 
 ## Архитектура
 
-- **config/** — настройки (pydantic-settings, `.env`).
-- **domain/** — модели данных (`ReportDataModel` и др.).
-- **services/** — транскрибация (Whisper), анализ диалога (OpenAI), генерация PDF (WeasyPrint с fallback на reportlab, кириллица через Arial).
-- **application/** — оркестратор пайплайна: `process_audio_file()` и `process_text()`; один и тот же код для CLI и бота.
-- **interfaces/** — CLI (Rich) и хендлеры Telegram (aiogram 3).
+| Каталог / файлы | Роль |
+|-----------------|------|
+| `config/` | Настройки (`pydantic-settings`, `.env`) |
+| `domain/` | Модели данных (`ReportDataModel` и др.) |
+| `services/` | Whisper, анализ диалога (OpenAI), PDF (WeasyPrint → fallback reportlab, кириллица Arial) |
+| `application/orchestrator.py` | Единый пайплайн: `process_audio_file()`, `process_text()` |
+| `interfaces/cli/` | CLI (Rich) |
+| `interfaces/telegram/` | Хендлеры aiogram 3, точка входа `bot.py` |
+| `interfaces/max/` | HTTP-клиент MAX API, хендлеры обновлений |
+| `max_bot.py` | Точка входа MAX-бота (poll loop) |
 
-Пайплайн общий: оркестратор вызывает сервисы; блокирующие вызовы (Whisper, генерация PDF) выполняются в потоке через `asyncio.to_thread()`.
+Блокирующие шаги (Whisper, PDF) уходят в `asyncio.to_thread()`.
 
 ## Критерии готовности
 
 - [x] CLI: три режима (текстовый файл, ввод текста, аудиофайл), прогресс, путь к PDF и summary.
-- [x] Бот: приём voice/audio, текста и документа .txt; статус по шагам, отправка PDF.
+- [x] Telegram: voice/audio, аудио-документы и пересланные голосовые, текст, `.txt`; статусы; PDF.
+- [x] MAX: long polling, аудио/файл/пересылка, текст, `.txt`; PDF; общий оркестратор.
 - [x] Отчёты на русском; PDF с кириллицей (reportlab/WeasyPrint).
-- [x] Прокси и таймаут для Telegram; пошаговое логирование.
-- [x] Конфигурация через `.env`, модульная структура, README.
+- [x] Прокси и таймаут для Telegram; логирование.
+- [x] Конфигурация через `.env`, модульная структура, документация.
